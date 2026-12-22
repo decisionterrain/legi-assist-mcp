@@ -53,6 +53,8 @@ async def check():
         if result.is_error:
             raise SystemExit(result.content[0].text)
         print("Available sessions", result.structured_content["items"])
+        for row in result.structured_content["coverage"]:
+            print(row["session"], "indexed bills", row["indexed_bills"], "latest record update", row["latest_last_updated"])
 
 asyncio.run(check())
 PY
@@ -131,20 +133,36 @@ For a different task, try “Which 2026 records did Legi-Assist first see on or 
 
 ## Tool reference
 
-Use a four-digit integer for `session`. Bill lookups accept House and Senate bills and joint resolutions, including `HB0003`, `hb 3` and `SJ2`.
+Use a four-digit integer for `session`. Bill lookups accept House and Senate bills, joint resolutions and simple resolutions. Unknown arguments return an error with the accepted names so a typo cannot silently remove a filter.
 
 | Tool | Inputs and results |
 | --- | --- |
-| `list_sessions` | Lists regular session years with a readable export, newest first. |
+| `list_sessions` | Lists regular session years in `items`, newest first, with counts and timestamps in `coverage` for the same page. |
 | `list_agencies` | Searches names, acronyms, aliases and AI summaries with an optional `query`. |
-| `search_bills` | Returns compact records for one `session` in bill-number order. Combine `keyword`, `agency`, `relevance_rating`, `sponsor` and `status`. |
-| `get_bill` | Takes `session` and `bill_number`. Returns MGA metadata, official links, pipeline timestamps, `ai_analysis` and `available_documents`. |
+| `search_bills` | Returns records for one `session` in bill-number order. Choose a `scope` and combine `keyword`, `agency`, `relevance_rating`, `sponsor` and `status`. |
+| `get_bill` | Takes `session` and `bill_number`. Returns the record type, official links, local document IDs and any indexed metadata and AI analysis. |
 | `get_bill_text` | Takes `session`, `bill_number` and optional `document` (default `bill`). Returns Markdown with its provenance and character offsets. |
 | `get_recent_changes` | Lists records for one `session` by `last_updated` (default) or `first_seen`, newest first. The optional `since` cutoff is inclusive. |
 
-**Filters** must all match. Text searches use case-insensitive substrings up to 160 characters. Keywords cover indexed bill numbers, titles, synopses, subjects and AI summaries. Sponsor searches include cosponsors. Agency names match exactly, ignoring case. The rating is an exact score from 1 to 5, with 5 highest. When both are supplied, the same agency must have that score.
+**Filters** must all match. A bill-number keyword like `HB 3`, `hb3` or `HB0003` matches the exact normalized number or its crossfile. Other keywords match case-insensitive substrings of bill numbers, titles, synopses, subjects and AI summaries. Search strings are limited to 160 characters. Sponsor searches include cosponsors. Agency names match exactly, ignoring case. The rating is an exact score from 1 to 5, with 5 highest. When both are supplied, the same agency must have that score.
 
 **Pagination** starts at `offset=0`. Lists return `items`, `total` and `next_offset` with a default `limit` of 10 and a maximum of 25. Text pages count Unicode characters, defaulting to 4,000 with a maximum of 16,000. Pass `next_offset` as the next `offset` until it is null.
+
+### Check coverage before drawing conclusions
+
+In the tested 2026 checkout, `list_sessions` reports **617 indexed records** and **2,137 base texts**. Upstream can limit past sessions to chaptered legislation and deduplicate crossfiles. Choose the `search_bills` scope that fits your question.
+
+| `scope` | What you can find |
+| --- | --- |
+| `indexed` (default) | Bills with structured records in `frontend_data.json`. |
+| `text_only` | Bill numbers with local Markdown but no indexed record. Try `{"session":2026,"scope":"text_only","keyword":"HB 10"}`, then call `get_bill` for its `available_documents`. |
+| `all` | Both sets, with a `record_type` on each result. |
+
+Text-only records can match by number or crossfile. They have no sponsor, status, or agency data to match. No scope searches the contents of Markdown files.
+
+**Crossfiles.** Searching the 2026 index for `SB 212` finds `HB0003`, which names `SB0212` as its crossfile. Calling `get_bill` for `SB0212` returns its own official link, `record_type="crossfile_only"` and a link back to `HB0003`. Look up the partner separately. Each bill keeps its own metadata, documents and AI analysis.
+
+**Freshness.** The latest first-seen, update and MGA status timestamps are maxima across individual records. They cannot establish that a session is complete or current. A missing document directory gives null counts. A broken export sets `index_error` for that session so you can still check the others.
 
 ### How to read the results
 
@@ -177,7 +195,7 @@ For an MCP client, use `docker` as the command and pass each argument after it s
 | --- | --- |
 | The terminal appears idle | This is normal for stdio. Let the client launch the command or run the connection check above. |
 | No sessions appear | Point at the parent of `2026rs/`. Look for `2026rs/frontend_data.json`. Symlinks and non-regular data files are rejected. |
-| A known bill is missing from search | Upstream can limit past sessions to chaptered legislation and deduplicate crossfiles. The tested 2026 export has 617 indexed records and 2,137 base documents. Try `get_bill_text` directly with the bill number. |
+| A known bill is missing from search | Try `scope="all"` with the bill number as `keyword`, or use `get_bill` to check for a crossfile. |
 | A document is missing | Check `available_documents` and the session's `md/` folder. The server never downloads a missing file. |
 | Data looks stale | Update your copy of Legi-Assist separately. The server checks file identity, size and modification metadata on each use. Restart if you replace the root directory itself. |
 

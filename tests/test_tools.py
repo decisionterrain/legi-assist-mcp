@@ -17,8 +17,50 @@ async def test_discover_sessions(client, root):
         (root / folder).mkdir()
         if folder != "2024rs":
             (root / folder / "frontend_data.json").write_text("[]")
-    assert await call(client, "list_sessions", limit=1) == {"items": [2026], "next_offset": 1, "total": 2}
-    assert (await call(client, "list_sessions", offset=1))["items"] == [2025]
+    first = await call(client, "list_sessions", limit=1)
+    assert first["items"] == [2026] and first["next_offset"] == 1 and first["total"] == 2
+    assert first["coverage"] == [
+        {
+            "session": 2026,
+            "indexed_bills": 2,
+            "bill_texts": 2,
+            "text_only_bills": 1,
+            "fiscal_notes": 1,
+            "amendments": 1,
+            "amended_texts": 1,
+            "latest_first_seen": "2026-01-02T11:30:00",
+            "latest_last_updated": "2026-01-04T12:00:00",
+            "latest_status_as_of": None,
+            "index_error": None,
+        }
+    ]
+    second = await call(client, "list_sessions", offset=1)
+    assert second["items"] == [2025]
+    assert second["coverage"][0]["bill_texts"] is None
+    assert second["coverage"][0]["indexed_bills"] == 0
+    assert (await call(client, "list_sessions", offset=2))["coverage"] == []
+
+
+async def test_coverage_refresh_and_invalid_session(client, root):
+    broken = root / "2025rs"
+    broken.mkdir()
+    index = broken / "frontend_data.json"
+    index.write_text("[")
+    current, unavailable = (await call(client, "list_sessions"))["coverage"]
+    assert current["indexed_bills"] == 2
+    assert unavailable["indexed_bills"] is None and unavailable["index_error"]
+    index.write_text(
+        json.dumps([{"BillNumber": "SB0021", "Title": "Sample", "StatusCurrentAsOf": "2025-01-02T10:30:00"}])
+    )
+    md = root / "2026rs/md"
+    (md / "HB0009.md").unlink()
+    (md / "HB0010.md").symlink_to(md / "HB0001.md")
+    (md / "HB0011.md").mkdir()
+    current, refreshed = (await call(client, "list_sessions"))["coverage"]
+    assert current["bill_texts"] == 1 and current["text_only_bills"] == 0
+    assert refreshed["latest_status_as_of"] == "2025-01-02T10:30:00"
+    assert refreshed["index_error"] is None
+    assert (await call(client, "search_bills", session=2026, scope="text_only"))["items"] == []
 
 
 async def test_agency_search_and_pagination(client):
@@ -60,6 +102,65 @@ async def test_combined_search(client):
     page = await call(client, "search_bills", session=2026, offset=1)
     assert page["items"][0]["bill_number"] == "SJ0002" and page["next_offset"] is None
     assert (await call(client, "search_bills", session=2026, offset=3))["items"] == []
+
+
+async def test_normalized_number_matches_exactly(client, root):
+    index = root / "2026rs/frontend_data.json"
+    rows = json.loads(index.read_text())
+    rows.append({"BillNumber": "HB1000", "Title": "Other bill"})
+    index.write_text(json.dumps(rows))
+    for keyword in ("hb1", "HB 1", "Hb0001", "hb 01"):
+        result = await call(client, "search_bills", session=2026, keyword=keyword)
+        assert [b["bill_number"] for b in result["items"]] == ["HB0001"]
+    assert (await call(client, "search_bills", session=2026, keyword="sj 2"))["total"] == 1
+
+
+async def test_crossfile_is_a_link_not_a_substitute(client, root):
+    args = {"session": 2026, "bill_number": "sb 4"}
+    matches = await call(client, "search_bills", session=2026, keyword="SB4", sponsor="Park")
+    assert matches["total"] == 1
+    bill = matches["items"][0]
+    assert bill["bill_number"] == "HB0001" and bill["crossfile"] == "SB0004"
+    assert bill["record_type"] == "indexed"
+    linked = await call(client, "get_bill", **args)
+    assert linked["record_type"] == "crossfile_only" and linked["crossfile"] == "HB0001"
+    assert linked["official_url"] == bill["crossfile_url"]
+    assert linked["title"] is None and linked["ai_analysis"] is None
+    assert linked["available_documents"] == []
+    assert (await client.call_tool("get_bill_text", args)).is_error
+    (root / "2026rs/md/SB0004.md").write_text("Senate version")
+    senate = await call(client, "get_bill", **args)
+    assert senate["record_type"] == "text_only" and senate["crossfile"] == "HB0001"
+    assert senate["available_documents"] == ["bill"] and senate["ai_analysis"] is None
+    assert (await call(client, "get_bill_text", **args))["text"] == "Senate version"
+    index = root / "2026rs/frontend_data.json"
+    rows = json.loads(index.read_text())
+    rows.append({"BillNumber": "SB0004", "Title": "Independent Senate record"})
+    index.write_text(json.dumps(rows))
+    direct = await call(client, "get_bill", **args)
+    assert direct["record_type"] == "indexed" and direct["title"] == "Independent Senate record"
+
+
+async def test_text_only_discovery(client, root):
+    md = root / "2026rs/md"
+    (md / "HS0001.md").write_text("Simple resolution")
+    (md / "HB0009_amd987654_1.md").write_text("Amendment")
+    (md / "HB0009_fn.md").write_text("Note")
+    (md / "HB0009_amended.md").write_text("Reconstruction")
+    page = await call(client, "search_bills", session=2026, scope="text_only", limit=1)
+    assert page["total"] == 2 and page["next_offset"] == 1
+    assert page["items"][0]["record_type"] == "text_only"
+    details = await call(client, "get_bill", session=2026, bill_number="HB9")
+    assert details["available_documents"] == ["bill", "fiscal_note", "amended", "amendment:987654_1"]
+    assert details["ai_analysis"] is None
+    assert (await call(client, "search_bills", session=2026, scope="all"))["total"] == 4
+    assert (await call(client, "search_bills", session=2026, scope="all", status="passed"))["total"] == 1
+    assert (await call(client, "search_bills", session=2026, scope="text_only", sponsor="Ray"))["total"] == 0
+    result = await call(client, "search_bills", session=2026, scope="all", keyword="hs 1")
+    assert result["items"][0]["bill_number"] == "HS0001"
+    assert (await call(client, "get_bill_text", session=2026, bill_number="HS1"))[
+        "text"
+    ] == "Simple resolution"
 
 
 async def test_details(client):
@@ -118,7 +219,8 @@ async def test_timestamp_selection(client):
         ("get_bill_text", BILL | {"document": "../private"}),
         ("get_bill_text", BILL | {"bill_number": "../../private"}),
         ("get_bill_text", BILL | {"bill_number": "HB1\n"}),
-        ("get_bill", BILL | {"bill_number": "HB9"}),
+        ("get_bill", BILL | {"bill_number": "HB9999"}),
+        ("search_bills", {"session": 2026, "scope": "unknown"}),
         ("get_bill", BILL | {"session": 2025}),
         ("get_bill_text", BILL | {"bill_number": "SJ2"}),
         ("get_recent_changes", {"session": 2026, "since": "2026-02-30"}),

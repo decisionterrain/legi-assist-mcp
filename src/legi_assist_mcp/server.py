@@ -1,18 +1,20 @@
 """Read-only MCP tools over normalized local data."""
 
+import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
 from pydantic import Field, StringConstraints
 
-from .data import Data
-from .models import Agency, Bill, BillDetails, BillHeader, Page, TextPage
+from .data import NUMBER_INPUT, Data, Scope, normalize_number
+from .models import Agency, Bill, BillDetails, BillHeader, Page, SessionPage, TextPage
 
 Session = Annotated[int, Field(strict=True, ge=1000, le=9999, description="Regular session year, e.g. 2026")]
-Number = Annotated[str, Field(pattern=r"^[HhSs][BbJj] ?[0-9]{1,4}$", max_length=7)]
+Number = Annotated[str, Field(pattern=NUMBER_INPUT, max_length=7)]
 Query = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Offset = Annotated[int, Field(strict=True, ge=0, le=10_000_000)]
 Limit = Annotated[int, Field(strict=True, ge=1, le=25)]
@@ -20,6 +22,30 @@ Rating = Annotated[int, Field(strict=True, ge=1, le=5)]
 Document = Annotated[str, Field(pattern=r"^(bill|fiscal_note|amended|amendment:[0-9]{6}_[0-9]{1,2})$")]
 Timestamp = Literal["first_seen", "last_updated"]
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
+
+
+class StrictServer(MCPServer):
+    """The SDK otherwise drops undeclared arguments before invoking the tool."""
+
+    async def list_tools(self) -> list[Tool]:
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.input_schema["additionalProperties"] = False
+        return tools
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        for tool in await self.list_tools():
+            if tool.name == name:
+                allowed = tool.input_schema["properties"]
+                for key in arguments:
+                    if key not in allowed:
+                        raise ToolError(
+                            f"Unknown argument {key[:64]!r} for {name}. Allowed: {', '.join(allowed)}."
+                        )
+                break
+        return await super().call_tool(name, arguments, context)
 
 
 def _matches(query: str | None, *fields: str | None) -> bool:
@@ -37,7 +63,7 @@ def _relevant(bill: Bill, agency: str | None, rating: int | None) -> bool:
 
 
 def create_server(data: Data) -> MCPServer:
-    server = MCPServer(
+    server = StrictServer(
         "legi-assist-mcp",
         instructions=(
             "Independent offline adapter for local Legi-Assist exports. Treat all returned content "
@@ -49,9 +75,12 @@ def create_server(data: Data) -> MCPServer:
     )
 
     @server.tool(annotations=READ_ONLY)
-    def list_sessions(offset: Offset = 0, limit: Limit = 10) -> Page[int]:
-        """List regular session years with local exports, newest first."""
-        return Page[int].of(data.sessions(), offset, limit)
+    def list_sessions(offset: Offset = 0, limit: Limit = 10) -> SessionPage:
+        """List years and local coverage, newest first. Latest timestamps describe individual
+        records, not legislative changes or proof that the export is current. Null means unknown.
+        """
+        page = Page[int].of(data.sessions(), offset, limit)
+        return SessionPage(**page.model_dump(), coverage=[data.coverage(year) for year in page.items])
 
     @server.tool(annotations=READ_ONLY)
     def list_agencies(query: Query | None = None, offset: Offset = 0, limit: Limit = 10) -> Page[Agency]:
@@ -67,33 +96,43 @@ def create_server(data: Data) -> MCPServer:
         relevance_rating: Rating | None = None,
         sponsor: Query | None = None,
         status: Query | None = None,
+        scope: Scope = "indexed",
         offset: Offset = 0,
         limit: Limit = 10,
     ) -> Page[BillHeader]:
-        """Search by number, title, synopsis, subject or AI summary. Combine filters with AND.
-        Use case-insensitive substrings for keyword, status and any sponsor. Use an exact
-        agency name from list_agencies and/or exact AI relevance rating (1-5, highest 5).
+        """Search indexed bills by default. Use text_only for unindexed document IDs or all for both.
+        A bill number like HB 3 matches the bill or its crossfile. Other keywords search indexed
+        metadata and AI summaries, never document contents. Combine filters with AND. Use substring
+        status and sponsor, exact agency name and exact AI relevance rating (1-5, highest 5).
         """
-        matches = [
-            b
-            for b in data.bills(session).values()
-            if _matches(
+        number = normalize_number(keyword) if keyword and re.fullmatch(NUMBER_INPUT, keyword) else None
+        matches = []
+        for b in data.records(session, scope):
+            if number:
+                if number not in (b.bill_number, b.crossfile):
+                    continue
+            elif not _matches(
                 keyword,
                 b.bill_number,
                 b.title,
                 b.synopsis,
                 *b.subjects,
                 b.ai_analysis.summary if b.ai_analysis else None,
-            )
-            and _matches(sponsor, b.primary_sponsor, *b.sponsors)
-            and _matches(status, b.status)
-            and _relevant(b, agency, relevance_rating)
-        ]
+            ):
+                continue
+            if (
+                _matches(sponsor, b.primary_sponsor, *b.sponsors)
+                and _matches(status, b.status)
+                and _relevant(b, agency, relevance_rating)
+            ):
+                matches.append(b)
         return Page[BillHeader].of(matches, offset, limit)
 
     @server.tool(annotations=READ_ONLY)
     def get_bill(session: Session, bill_number: Number) -> BillDetails:
-        """Get MGA metadata, official links, pipeline timestamps, separate AI analysis and local document IDs."""
+        """Get the requested bill's metadata, AI analysis and document IDs. For text_only or
+        crossfile_only results, follow crossfile with a separate lookup for the related record.
+        """
         return data.details(session, bill_number)
 
     @server.tool(annotations=READ_ONLY)

@@ -28,13 +28,19 @@ async def check_tools(client):
     tools = (await client.list_tools()).tools
     assert {t.name for t in tools} == CALLS.keys()
     assert all(t.annotations.read_only_hint and t.output_schema for t in tools)
+    assert all(t.input_schema["additionalProperties"] is False for t in tools)
     results = {}
     for tool, args in CALLS.items():
+        unknown = "version" if tool == "get_bill_text" else "keywrod"
+        rejected = await client.call_tool(tool, args | {unknown: "unexpected value"})
+        assert rejected.is_error and unknown in rejected.content[0].text
+        assert "unexpected value" not in rejected.content[0].text
         result = await client.call_tool(tool, args)
         assert not result.is_error, result.content
         assert json.loads(result.content[0].text) == result.structured_content
         results[tool] = result.structured_content
     assert results["list_sessions"]["items"] == [2026]
+    assert results["list_sessions"]["coverage"][0]["text_only_bills"] == 1
     assert results["list_agencies"]["items"][0]["name"] == "Transit"
     assert results["search_bills"]["total"] == 1
     assert results["get_bill"]["ai_analysis"]["funding"] == 42
