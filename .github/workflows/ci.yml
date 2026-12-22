@@ -6,7 +6,7 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-26-intel]
         python: ["3.11", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
