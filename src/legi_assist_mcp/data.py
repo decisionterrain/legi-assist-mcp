@@ -13,6 +13,7 @@ from .models import (
     Analysis,
     Bill,
     BillDetails,
+    Committee,
     Relevance,
     SessionCoverage,
     TextPage,
@@ -57,7 +58,7 @@ def _official_url(year: int, number: str) -> str:
     return f"https://mgaleg.maryland.gov/mgawebsite/Legislation/Details/{number}?ys={year}RS"
 
 
-def _agencies(raw: Any) -> list[Agency]:
+def _agencies(raw: Any, strict: bool) -> list[Agency]:
     if not isinstance(raw, dict):
         raise ToolError("Expected a JSON object of agency profiles.")
     profiles = []
@@ -74,6 +75,8 @@ def _agencies(raw: Any) -> list[Agency]:
                 ai_summary=_string(item.get("Summary")),
             )
         )
+    if strict and len(profiles) != len(raw):
+        raise ToolError(f"{len(raw) - len(profiles)} invalid agency profiles. Check Agency Name.")
     return sorted(profiles, key=lambda a: a.name.casefold())
 
 
@@ -111,7 +114,24 @@ def _analysis(row: dict) -> Analysis | None:
     return analysis if any(v is not None and v != [] for _, v in analysis) else None
 
 
-def _bills(raw: Any, year: int) -> dict[str, Bill]:
+def _committees(row: dict, number: str) -> list[Committee]:
+    origin, opposite = ("House", "Senate") if number.startswith("H") else ("Senate", "House")
+    assignments = []
+    for chamber, side, hearing_side in (
+        (origin, "Origin", "HouseOfOrigin"),
+        (opposite, "Opposite", "OppositeHouse"),
+    ):
+        for position in ("Primary", "Secondary"):
+            name = _string(row.get(f"Committee{position}{side}"), 256)
+            hearing = _timestamp(row.get(f"HearingDateTime{position}{hearing_side}"))
+            if name or hearing:
+                assignments.append(
+                    Committee(chamber=chamber, role=position.lower(), name=name, hearing_datetime=hearing)
+                )
+    return assignments
+
+
+def _bills(raw: Any, year: int, strict: bool) -> dict[str, Bill]:
     if not isinstance(raw, list):
         raise ToolError("Expected a JSON array of bill records.")
     bills = {}
@@ -133,6 +153,7 @@ def _bills(raw: Any, year: int) -> dict[str, Bill]:
             official_url=_official_url(year, number),
             first_seen=_timestamp(row.get("first_seen")),
             last_updated=_timestamp(row.get("last_updated")),
+            committees=_committees(row, number),
             synopsis=_string(row.get("Synopsis")),
             sponsors=_names(row.get("Sponsors")),
             subjects=_names(row.get("BroadSubjects")) + _names(row.get("NarrowSubjects")),
@@ -142,6 +163,8 @@ def _bills(raw: Any, year: int) -> dict[str, Bill]:
             status_as_of=_timestamp(row.get("StatusCurrentAsOf")),
             ai_analysis=_analysis(row),
         )
+    if strict and len(bills) != len(raw):
+        raise ToolError(f"{len(raw) - len(bills)} invalid or duplicate records. Check BillNumber and Title.")
     return dict(sorted(bills.items()))
 
 
@@ -174,22 +197,23 @@ def _crossfiles(bills: dict[str, Bill]) -> dict[str, str | None]:
 
 
 class Data:
-    def __init__(self, files: Files):
+    def __init__(self, files: Files, *, strict: bool = False):
+        self.strict = strict
         self.files = files
 
-    def sessions(self) -> list[int]:
+    def sessions(self, *, include_missing: bool = False) -> list[int]:
         years = [
             int(match[1])
             for name in self.files.names()
-            if (match := SESSION.fullmatch(name)) and self.files.exists(name, INDEX)
+            if (match := SESSION.fullmatch(name)) and (include_missing or self.files.exists(name, INDEX))
         ]
         return sorted(years, reverse=True)
 
     def agencies(self) -> list[Agency]:
-        return self.files.export("maryland_agencies.json", parse=_agencies)
+        return self.files.export("maryland_agencies.json", parse=lambda raw: _agencies(raw, self.strict))
 
     def bills(self, year: int) -> dict[str, Bill]:
-        return self.files.export(f"{year}rs", INDEX, parse=lambda raw: _bills(raw, year))
+        return self.files.export(f"{year}rs", INDEX, parse=lambda raw: _bills(raw, year, self.strict))
 
     def _documents(self, year: int, number: str | None = None) -> dict[str, list[str]] | None:
         directory = (f"{year}rs", "md")

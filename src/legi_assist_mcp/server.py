@@ -130,7 +130,7 @@ def create_server(data: Data) -> MCPServer:
 
     @server.tool(annotations=READ_ONLY)
     def get_bill(session: Session, bill_number: Number) -> BillDetails:
-        """Get the requested bill's metadata, AI analysis and document IDs. For text_only or
+        """Get the requested bill's committees, hearing times, metadata, AI analysis and document IDs. For text_only or
         crossfile_only results, follow crossfile with a separate lookup for the related record.
         """
         return data.details(session, bill_number)

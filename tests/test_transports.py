@@ -109,3 +109,42 @@ async def test_streamable_http(port):
 def test_bad_configuration(args, env):
     result = subprocess.run([CLI, *args], check=False, env=env, input=b"", capture_output=True, timeout=10)
     assert result.returncode == 2 and b"error:" in result.stderr and not result.stdout
+
+
+def check_data(root):
+    result = subprocess.run(
+        [CLI, "--data-dir", str(root), "--check-data", "--transport", "streamable-http"],
+        check=False,
+        capture_output=True,
+        timeout=10,
+    )
+    return result.returncode, json.loads(result.stdout)
+
+
+def test_check_data(root):
+    path = root / "maryland_agencies.json"
+    profiles = json.loads(path.read_text())
+    del profiles["invalid"]
+    path.write_text(json.dumps(profiles))
+    code, report = check_data(root)
+    assert code == 0 and report["agencies"] == 2 and report["errors"] == []
+    assert report["sessions"][0]["indexed_bills"] == 2
+    assert report["sessions"][0]["bill_texts"] == 2
+
+
+def test_check_data_reports_partial_and_incompatible_exports(root):
+    (root / "2025rs").mkdir()
+    (root / "2026rs/frontend_data.json").write_text('[{"Number":"HB0001"}]')
+    code, report = check_data(root)
+    assert code == 1
+    assert len(report["errors"]) == 3
+    assert "Agency Name" in report["errors"][0]
+    assert "BillNumber" in report["sessions"][0]["index_error"]
+    assert report["sessions"][1]["index_error"]
+    assert report["warnings"]
+
+
+def test_check_data_empty_directory(tmp_path):
+    code, report = check_data(tmp_path)
+    assert code == 1 and report["sessions"] == []
+    assert any("No regular session" in error for error in report["errors"])
