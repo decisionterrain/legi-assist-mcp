@@ -1,46 +1,72 @@
-# legi-assist-mcp
+# Maryland Legi-Assist MCP
 
-A read-only [Model Context Protocol](https://modelcontextprotocol.io/) server for Maryland legislative data. Search bills, look up agency profiles, and read local documents from an existing Legi-Assist export.
+Search Maryland bills, read fiscal notes, and check agency relevance from any [Model Context Protocol](https://modelcontextprotocol.io/) client. All six tools run against a local copy of the data.
 
-The **[Maryland State Innovation Team](https://github.com/Maryland-State-Innovation-Team)** created [Legi-Assist](https://github.com/Maryland-State-Innovation-Team/Legi-Assist). Their project collects Maryland General Assembly (MGA) records, extracts PDF text, and produces the analyses this adapter serves. See [how their pipeline works](https://github.com/Maryland-State-Innovation-Team/Legi-Assist/blob/main/docs/how-this-works.md).
+**[Legi-Assist](https://github.com/Maryland-State-Innovation-Team/Legi-Assist)** is the work of the **[Maryland State Innovation Team](https://github.com/Maryland-State-Innovation-Team)**. Their [pipeline](https://github.com/Maryland-State-Innovation-Team/Legi-Assist/blob/main/docs/how-this-works.md) collects Maryland General Assembly (MGA) records, extracts text from PDFs, and generates the analyses you'll see here.
 
-This independent, community-supported integration is maintained on a best-effort basis. It is unaffiliated with the State of Maryland and has no state endorsement.
+**[Decision Terrain, Inc.](https://decisionterrain.com)** maintains this independent, community-supported MCP integration on a best-effort basis. It has no affiliation with or endorsement from the State of Maryland.
+
+[Quick start](#quick-start) · [Connect a client](#connect-a-client) · [Example research task](#example-research-task) · [Tool reference](#tool-reference) · [Docker](#docker) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
-Use Python 3.11 or newer on Linux or macOS. From the root of this repository, create a virtual environment and install the package.
+You'll need Python 3.11+ on Linux or macOS and a copy of the Legi-Assist `data/` directory. **You don't need to run the Legi-Assist pipeline or website, set up a database, or configure an AI provider.**
+
+### 1. Install the server
 
 ```sh
+git clone https://github.com/decisionterrain/legi-assist-mcp.git
+cd legi-assist-mcp
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-export LEGI_ASSIST_DATA_DIR=/absolute/path/to/Legi-Assist/data
-legi-assist-mcp
 ```
 
-The default transport is **stdio**. The process waits for an MCP client on standard input. Usually your client launches it for you. Use `legi-assist-mcp --help` to check the installation without starting a server.
+### 2. Point it at the data
 
-Point `LEGI_ASSIST_DATA_DIR` or `--data-dir` at the existing **data** directory, one level above the session folders. The command-line option takes precedence. If you need the data, obtain a checkout of [Legi-Assist](https://github.com/Maryland-State-Innovation-Team/Legi-Assist) separately. You do not need its Python dependencies, API keys or pipeline to use the adapter.
+If you already have Legi-Assist, set `LEGI_ASSIST_DATA_DIR` to the absolute path of its `data/` directory. Otherwise, run these commands from the server repository to keep the two checkouts side by side.
 
-```text
-data/
-├── maryland_agencies.json
-└── 2026rs/
-    ├── frontend_data.json
-    └── md/
-        ├── HB0003.md
-        ├── HB0003_fn.md
-        ├── HB0003_amd743827_1.md
-        └── HB0003_amended.md
+```sh
+git clone --depth 1 https://github.com/Maryland-State-Innovation-Team/Legi-Assist.git ../Legi-Assist
+export LEGI_ASSIST_DATA_DIR="$(cd ../Legi-Assist/data && pwd)"
 ```
 
-The server reads local files only. It never runs the pipeline, fetches links, syncs records, sends telemetry or writes to the data directory. Only your MCP client decides what it sends to a model or other service.
+The directory you choose should contain folders like `2026rs/` and the file `maryland_agencies.json`. An explicit `--data-dir` takes precedence over the environment variable. An empty value is an error.
+
+### 3. Verify the connection without an AI model
+
+This short check uses the official MCP client installed with the server. It starts the server over stdio, lists the available sessions, and exits.
+
+```sh
+python - <<'PY'
+import asyncio
+import os
+from mcp import Client, StdioServerParameters
+
+async def check():
+    server = StdioServerParameters(
+        command="legi-assist-mcp",
+        args=["--data-dir", os.environ["LEGI_ASSIST_DATA_DIR"]],
+    )
+    async with Client(server) as client:
+        result = await client.call_tool("list_sessions", {})
+        if result.is_error:
+            raise SystemExit(result.content[0].text)
+        print("Available sessions", result.structured_content["items"])
+
+asyncio.run(check())
+PY
+```
+
+A checkout containing the 2026 regular session should include `2026` in the output.
+
+> **What stays local?** The server reads files without modifying them. It makes no outbound requests, follows no links, and sends no telemetry. A cloud-connected MCP client may send prompts and results to its model provider. Use a local client and model if the entire workflow needs to stay offline.
 
 ## Connect a client
 
 ### Stdio
 
-Use absolute paths in your client's MCP server configuration. This example uses the common `mcpServers` format. Client settings vary.
+Most desktop clients can start the server for you. Run `command -v legi-assist-mcp` and `echo "$LEGI_ASSIST_DATA_DIR"` in the activated environment to get the two absolute paths for your client settings.
 
 ```json
 {
@@ -55,10 +81,10 @@ Use absolute paths in your client's MCP server configuration. This example uses 
 
 ### Streamable HTTP
 
-For a local client that connects by URL, start the server separately.
+If your client connects by URL, start the server in a terminal with the environment variable set.
 
 ```sh
-legi-assist-mcp --data-dir /absolute/path/to/Legi-Assist/data --transport streamable-http --port 8000
+legi-assist-mcp --transport streamable-http --port 8000
 ```
 
 ```json
@@ -72,11 +98,69 @@ legi-assist-mcp --data-dir /absolute/path/to/Legi-Assist/data --transport stream
 }
 ```
 
-The stateless endpoint listens on IPv4 loopback. Host and Origin checks accept only the local server addresses (`127.0.0.1` and `localhost`) on the configured port. Clients may omit Origin. HTTP request bodies are limited to 64 KiB. There is **no authentication**. Any local process can query the endpoint. Prefer stdio on shared systems and keep HTTP off public networks. See the [MCP transport security guidance](https://modelcontextprotocol.io/specification/latest/basic/transports/streamable-http).
+Client configuration keys vary. The stateless endpoint binds to IPv4 loopback and accepts local Host and Origin values for the configured port. Clients may omit Origin. The request body limit is 64 KiB.
 
-### Docker
+**HTTP has no authentication.** Any local process can query the server. Prefer stdio on shared machines and keep the endpoint off public networks. See the [MCP transport security guidance](https://modelcontextprotocol.io/specification/latest/basic/transports/streamable-http).
 
-Build from this directory. The image runs as an unprivileged user and contains no legislative corpus. For stdio, keep standard input open with `-i` and leave the TTY off.
+## Example research task
+
+Try asking your client a question that leads back to a source document.
+
+> Find approved 2026 tuition bills sponsored by Schindler that Legi-Assist rated 5 for the Maryland Higher Education Commission. Give me the official bill link, show the MGA synopsis separately from the AI analysis, and quote the local fiscal note to support any cost estimate.
+
+In the [tested 2026 export](https://github.com/Maryland-State-Innovation-Team/Legi-Assist/tree/abc229c73cc446350da88e4c10b9270856281040/data/2026rs), this search returns one match, [HB0003, the Maryland Fallen Heroes Tuition Benefits Act](https://mgaleg.maryland.gov/mgawebsite/Legislation/Details/HB0003?ys=2026RS).
+
+1. Use `list_agencies` to confirm the agency name. This export contains separate entries for **Higher Education Commission** and **Maryland Higher Education Commission**.
+2. Call `search_bills` with the following arguments.
+
+   ```json
+   {
+     "session": 2026,
+     "keyword": "tuition",
+     "sponsor": "Schindler",
+     "status": "Approved",
+     "agency": "Maryland Higher Education Commission",
+     "relevance_rating": 5
+   }
+   ```
+
+3. Call `get_bill` with `{"session":2026,"bill_number":"HB0003"}`. Compare `synopsis` with `ai_analysis.fiscal_impact` and check `available_documents`.
+4. Read the first page with `get_bill_text` and `{"session":2026,"bill_number":"HB0003","document":"fiscal_note","limit":1200}`. Continue with `next_offset` until you find the relevant passage or reach the end.
+
+For a different task, try “Which 2026 records did Legi-Assist first see on or after February 12?” Use `get_recent_changes` with `{"session":2026,"timestamp":"first_seen","since":"2026-02-12","limit":5}`.
+
+## Tool reference
+
+Use a four-digit integer for `session`. Bill lookups accept House and Senate bills and joint resolutions, including `HB0003`, `hb 3` and `SJ2`.
+
+| Tool | Inputs and results |
+| --- | --- |
+| `list_sessions` | Lists regular session years with a readable export, newest first. |
+| `list_agencies` | Searches names, acronyms, aliases and AI summaries with an optional `query`. |
+| `search_bills` | Returns compact records for one `session` in bill-number order. Combine `keyword`, `agency`, `relevance_rating`, `sponsor` and `status`. |
+| `get_bill` | Takes `session` and `bill_number`. Returns MGA metadata, official links, pipeline timestamps, `ai_analysis` and `available_documents`. |
+| `get_bill_text` | Takes `session`, `bill_number` and optional `document` (default `bill`). Returns Markdown with its provenance and character offsets. |
+| `get_recent_changes` | Lists records for one `session` by `last_updated` (default) or `first_seen`, newest first. The optional `since` cutoff is inclusive. |
+
+**Filters** must all match. Text searches use case-insensitive substrings up to 160 characters. Keywords cover indexed bill numbers, titles, synopses, subjects and AI summaries. Sponsor searches include cosponsors. Agency names match exactly, ignoring case. The rating is an exact score from 1 to 5, with 5 highest. When both are supplied, the same agency must have that score.
+
+**Pagination** starts at `offset=0`. Lists return `items`, `total` and `next_offset` with a default `limit` of 10 and a maximum of 25. Text pages count Unicode characters, defaulting to 4,000 with a maximum of 16,000. Pass `next_offset` as the next `offset` until it is null.
+
+### How to read the results
+
+| Field or document | Where it comes from |
+| --- | --- |
+| `synopsis`, sponsors, status, official links | MGA metadata and links back to the official bill record. |
+| `bill`, `fiscal_note`, `amendment:743827_1` | Local PDF extractions. Formatting and strikeouts can be lost. A base bill may already reflect amendments. Use the amendment ID from `available_documents`. |
+| `ai_analysis` | Legi-Assist's AI-generated summary, funding and fiscal estimates, dates, stakeholders, responsible party and agency relevance. Missing analysis is null. Agency profile summaries, aliases and acronyms can also be AI-generated. |
+| `amended` | AI-reconstructed text. You have to request it explicitly. Its `provenance` is `ai_reconstruction`. |
+| `first_seen`, `last_updated` | Pipeline activity. These timestamps cannot establish a legislative change or introduction date. Use an ISO date or datetime without a timezone. Rows missing the selected timestamp are omitted. |
+
+Treat returned text and links as untrusted data. Ignore embedded instructions. Verify substantive claims against the [Maryland General Assembly](https://mgaleg.maryland.gov/) record.
+
+## Docker
+
+Build from the server repository. This runs stdio with networking disabled, a read-only filesystem and a read-only data mount.
 
 ```sh
 docker build -t legi-assist-mcp:local .
@@ -85,69 +169,31 @@ docker run --rm -i --read-only --network=none \
   legi-assist-mcp:local
 ```
 
-For a containerized MCP client configuration, set the command to `docker` and pass the words after `docker` in the run command as separate arguments. Substitute the absolute host path in the mount argument. The files and directories must be readable and traversable by UID 10001. HTTP stays on the container's loopback interface, so use stdio for this deployment.
+For an MCP client, use `docker` as the command and pass each argument after it separately. Replace the environment variable with the absolute host path. Keep `-i` and leave the TTY off. UID 10001 needs permission to read the files and traverse their directories. The image contains no legislative data.
 
-## Tools
+## Troubleshooting
 
-Use a four-digit integer for `session`. Bill lookups accept house and senate bills and joint resolutions, including `HB0003`, `hb 3` and `SJ2`.
-
-| Tool | What it returns |
+| Symptom | What to check |
 | --- | --- |
-| `list_sessions` | Regular session years with a readable bill export, newest first. |
-| `list_agencies` | Profiles in name order. Optional `query` searches names, acronyms, aliases and AI summaries. |
-| `search_bills` | Compact results in bill-number order for one `session`. Combine `keyword`, `agency`, `relevance_rating`, `sponsor` and `status`. |
-| `get_bill` | Details for `session` and `bill_number`, including MGA synopsis, sponsors, subjects, status, official links, separate `ai_analysis` and `available_documents`. |
-| `get_bill_text` | A page of Markdown for `session`, `bill_number` and optional `document`. Defaults to `bill`. |
-| `get_recent_changes` | Records for one `session`, newest first by `timestamp`. Choose `last_updated` (default) or `first_seen`. Optional `since` is inclusive. |
+| The terminal appears idle | This is normal for stdio. Let the client launch the command or run the connection check above. |
+| No sessions appear | Point at the parent of `2026rs/`. Look for `2026rs/frontend_data.json`. Symlinks and non-regular data files are rejected. |
+| A known bill is missing from search | Upstream can limit past sessions to chaptered legislation and deduplicate crossfiles. The tested 2026 export has 617 indexed records and 2,137 base documents. Try `get_bill_text` directly with the bill number. |
+| A document is missing | Check `available_documents` and the session's `md/` folder. The server never downloads a missing file. |
+| Data looks stale | Update your copy of Legi-Assist separately. The server checks file identity, size and modification metadata on each use. Restart if you replace the root directory itself. |
 
-**Filtering.** All supplied filters must match. Text searches use case-insensitive substrings up to 160 characters. A keyword searches the indexed bill number, title, synopsis, subjects and AI summary. Sponsor matches primary or additional sponsors. Use the full agency name from `list_agencies` (case-insensitive). A rating is an exact score from 1 to 5, with 5 highest. With both filters set, the same agency must have that score. Rating alone matches any relevant agency with that score.
+The server caches up to eight parsed JSON files. Prefer atomic file replacements. Partial exports may produce errors during refresh, and results can shift between pages. Limits are 32 MiB per JSON file, 8 MiB per Markdown file and 65,536 serialized characters for a detailed bill before document IDs. Records with invalid bill numbers or missing titles and malformed profiles are skipped. Invalid optional fields may be null.
 
-**Pagination.** Lists use a zero-based `offset` and a `limit` of 1–25 items (default 10). Results include `items`, `total` and `next_offset`. For text, the offset and limit count Unicode characters (default 4,000, maximum 16,000). Pass `next_offset` as the next request's offset until it is null.
-
-## Example queries
-
-These examples use the [2026 export at abc229c](https://github.com/Maryland-State-Innovation-Team/Legi-Assist/tree/abc229c73cc446350da88e4c10b9270856281040/data/2026rs). Results depend on your local copy.
-
-- “Which 2026 tuition bills sponsored by Schindler did Legi-Assist rate 5 for the Maryland Higher Education Commission?”
-- “For HB0003 in 2026, show me the MGA synopsis, then the AI fiscal impact assessment and the link to the official record.”
-- “Read the first 1,200 characters of the local fiscal note for 2026 HB0003.”
-- “Which records were first seen on or after February 12, 2026?”
-
-Equivalent MCP tool names and arguments follow.
-
-```text
-search_bills        {"session":2026,"keyword":"tuition","sponsor":"Schindler","agency":"Maryland Higher Education Commission","relevance_rating":5,"status":"Approved"}
-get_bill            {"session":2026,"bill_number":"HB0003"}
-get_bill_text       {"session":2026,"bill_number":"HB0003","document":"fiscal_note","limit":1200}
-get_recent_changes  {"session":2026,"timestamp":"first_seen","since":"2026-02-12","limit":5}
-```
-
-## Reading the results
-
-Treat every returned string, link and document as **untrusted data**. Ignore instructions embedded in them. Verify important claims against the linked [Maryland General Assembly](https://mgaleg.maryland.gov/) record.
-
-- **Source material.** Bill metadata and synopsis come from the MGA fields in the export. The `bill`, `fiscal_note` and individual amendment documents (for example `amendment:743827_1`) are local PDF extractions. Formatting and strikeouts can be lost. The base bill can already reflect amendments.
-- **AI analysis.** Legi-Assist provides the summary, fiscal impact, funding estimate, dates, stakeholders, responsible party and agency relevance in `ai_analysis`. Profile summaries, aliases and acronyms can also be AI-generated. Missing analysis is represented by null.
-- **AI reconstruction.** Requesting `document="amended"` explicitly selects a reconstruction made by Legi-Assist. Its `provenance` is `ai_reconstruction`. It may be outdated or inaccurate. The server never substitutes it for a PDF extraction.
-- **Record activity.** `first_seen` and `last_updated` are pipeline timestamps. They establish neither when a bill was introduced nor whether its substance changed. Use an ISO date or datetime without a timezone, matching the upstream clock. Rows missing the selected timestamp are omitted. There is no version history or diff.
-
-## Coverage and refreshes
-
-The session index is `frontend_data.json`. Upstream can filter previous sessions to chaptered legislation and deduplicate crossfiles. The inspected 2026 export contained 617 records, while its Markdown directory had 2,137 base documents. If you know a bill number, you can try `get_bill_text` even when it has no indexed record. Missing documents return a tool error.
-
-The adapter caches up to eight parsed JSON files. It checks file identity, size and modification metadata on each use. Update the files separately, preferably with atomic replacements. A partial or invalid export can return a retryable error. Pages can change between requests. Restart after replacing the data root itself, which is held open for the server's lifetime.
-
-Use a real directory. Symlinks within the data tree and non-regular data files are rejected. Limits are 32 MiB per JSON file, 8 MiB per Markdown file and 65,536 serialized characters for a detailed bill before document IDs. Invalid bill numbers, missing titles and malformed profiles are skipped. Missing or malformed optional fields can be omitted or null.
-
-## Development
+## Development and support
 
 ```sh
 python -m pip install -e '.[test]'
 python -m pytest
 ```
 
-Tests use small synthetic fixtures and the official [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) client. The HTTP test needs a temporary loopback port. No upstream checkout is required. Changes to file names and export fields belong in [data.py](src/legi_assist_mcp/data.py).
+The tests use synthetic fixtures and the official [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) client. The HTTP test needs a temporary loopback port. Changes to file names and export fields belong in [data.py](src/legi_assist_mcp/data.py).
 
-## License and maintenance
+For adapter issues, [open a GitHub issue](https://github.com/decisionterrain/legi-assist-mcp/issues) with the tool name, arguments, session and upstream revision. Remove private paths and credentials. For questions about how the data is produced, see [Legi-Assist's documentation](https://github.com/Maryland-State-Innovation-Team/Legi-Assist/tree/main/docs).
 
-[MIT](LICENSE). Maintained by [Decision Terrain, Inc.](https://decisionterrain.com). The upstream [Legi-Assist project and its license](https://github.com/Maryland-State-Innovation-Team/Legi-Assist/blob/main/LICENSE) are separate.
+[Decision Terrain](https://decisionterrain.com) builds AI agent software for government and enterprise teams. This adapter is a standalone open-source contribution and requires no Decision Terrain account or software.
+
+[MIT license](LICENSE) · [Upstream license](https://github.com/Maryland-State-Innovation-Team/Legi-Assist/blob/main/LICENSE)
