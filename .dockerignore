@@ -1,0 +1,9 @@
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!src
+!src/legi_assist_mcp
+!src/legi_assist_mcp/*.py
+src/*.egg-info/
+**/__pycache__/
