@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "legi-assist-mcp"
+version = "0.1.0"
+description = "Read-only MCP access to a local Maryland Legi-Assist data directory"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+maintainers = [{name = "Decision Terrain, Inc."}]
+dependencies = ["mcp>=2.4,<3", "pydantic>=2.12,<3"]
+
+[project.urls]
+Repository = "https://github.com/decisionterrain/legi-assist-mcp"
+
+[project.scripts]
+legi-assist-mcp = "legi_assist_mcp.__main__:main"
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
