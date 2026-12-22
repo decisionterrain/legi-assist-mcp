@@ -54,6 +54,10 @@ class Files:
         with self._open(*parts, directory=True) as fd:
             return os.listdir(fd)
 
+    def regular_files(self, *parts: str) -> list[str]:
+        with self._open(*parts, directory=True) as fd, os.scandir(fd) as entries:
+            return [entry.name for entry in entries if entry.is_file(follow_symlinks=False)]
+
     def exists(self, *parts: str) -> bool:
         try:
             with self._open(*parts):
