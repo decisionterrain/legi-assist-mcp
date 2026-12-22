@@ -76,7 +76,15 @@ class BillHeader(BaseModel):
     last_updated: str | None = None
 
 
+class Committee(BaseModel):
+    chamber: Literal["House", "Senate"]
+    role: Literal["primary", "secondary"]
+    name: str | None
+    hearing_datetime: str | None
+
+
 class Bill(BillHeader):
+    committees: list[Committee] = Field(default_factory=list)
     synopsis: str | None = None
     sponsors: list[str] = Field(default_factory=list)
     subjects: list[str] = Field(default_factory=list)

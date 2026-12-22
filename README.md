@@ -6,7 +6,7 @@ Search Maryland bills, read fiscal notes, and check agency relevance from any [M
 
 **[Decision Terrain, Inc.](https://decisionterrain.com)** maintains this independent, community-supported MCP integration on a best-effort basis. It has no affiliation with or endorsement from the State of Maryland.
 
-[Quick start](#quick-start) · [Connect a client](#connect-a-client) · [Example research task](#example-research-task) · [Tool reference](#tool-reference) · [Docker](#docker) · [Troubleshooting](#troubleshooting)
+[Changelog](CHANGELOG.md) · [Quick start](#quick-start) · [Connect a client](#connect-a-client) · [Example research task](#example-research-task) · [Tool reference](#tool-reference) · [Docker](#docker) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -33,7 +33,17 @@ export LEGI_ASSIST_DATA_DIR="$(cd ../Legi-Assist/data && pwd)"
 
 The directory you choose should contain folders like `2026rs/` and the file `maryland_agencies.json`. An explicit `--data-dir` takes precedence over the environment variable. An empty value is an error.
 
-### 3. Verify the connection without an AI model
+### 3. Check your data
+
+```sh
+legi-assist-mcp --check-data
+```
+
+This prints JSON and exits without starting a listener. Check the agency count, session coverage, errors and warnings. The check validates the export structure and required identifiers and counts recognized Markdown files. It does not read every document or verify legislative accuracy.
+
+Exit code `0` means the exports passed, possibly with warnings about missing text or empty datasets. Code `1` flags data errors such as missing exports, malformed profiles or duplicate bill numbers. Code `2` means the command or directory path is invalid. The server itself can still serve usable records from partial datasets.
+
+### 4. Verify the connection without an AI model
 
 This short check uses the official MCP client installed with the server. It starts the server over stdio, lists the available sessions, and exits.
 
@@ -66,7 +76,7 @@ A checkout containing the 2026 regular session should include `2026` in the outp
 
 ## Connect a client
 
-### Stdio
+### Claude Desktop and Cursor
 
 Most desktop clients can start the server for you. Run `command -v legi-assist-mcp` and `echo "$LEGI_ASSIST_DATA_DIR"` in the activated environment to get the two absolute paths for your client settings.
 
@@ -79,6 +89,21 @@ Most desktop clients can start the server for you. Run `command -v legi-assist-m
     }
   }
 }
+```
+
+Merge the entry into your existing `mcpServers` object. Keep any other entries.
+
+- **[Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers)** on macOS uses `~/Library/Application Support/Claude/claude_desktop_config.json`. Quit and reopen Claude after saving.
+- **[Cursor](https://cursor.com/docs/context/mcp)** uses `.cursor/mcp.json` in a project or `~/.cursor/mcp.json` for all projects. Keep machine-specific paths out of shared repositories.
+
+### Codex
+
+Add this section to `~/.codex/config.toml` using the same absolute paths. Check registration with `codex mcp list`, then start a new session and ask which Maryland sessions are available. See the [Codex MCP guide](https://developers.openai.com/codex/mcp/).
+
+```toml
+[mcp_servers.legi-assist]
+command = "/absolute/path/to/legi-assist-mcp/.venv/bin/legi-assist-mcp"
+args = ["--data-dir", "/absolute/path/to/Legi-Assist/data"]
 ```
 
 ### Streamable HTTP
@@ -140,7 +165,7 @@ Use a four-digit integer for `session`. Bill lookups accept House and Senate bil
 | `list_sessions` | Lists regular session years in `items`, newest first, with counts and timestamps in `coverage` for the same page. |
 | `list_agencies` | Searches names, acronyms, aliases and AI summaries with an optional `query`. |
 | `search_bills` | Returns records for one `session` in bill-number order. Choose a `scope` and combine `keyword`, `agency`, `relevance_rating`, `sponsor` and `status`. |
-| `get_bill` | Takes `session` and `bill_number`. Returns the record type, official links, local document IDs and any indexed metadata and AI analysis. |
+| `get_bill` | Takes `session` and `bill_number`. Returns the record type, official links, committees, hearing times, local document IDs and any indexed metadata and AI analysis. |
 | `get_bill_text` | Takes `session`, `bill_number` and optional `document` (default `bill`). Returns Markdown with its provenance and character offsets. |
 | `get_recent_changes` | Lists records for one `session` by `last_updated` (default) or `first_seen`, newest first. The optional `since` cutoff is inclusive. |
 
@@ -163,6 +188,10 @@ Text-only records can match by number or crossfile. They have no sponsor, status
 **Crossfiles.** Searching the 2026 index for `SB 212` finds `HB0003`, which names `SB0212` as its crossfile. Calling `get_bill` for `SB0212` returns its own official link, `record_type="crossfile_only"` and a link back to `HB0003`. Look up the partner separately. Each bill keeps its own metadata, documents and AI analysis.
 
 **Freshness.** The latest first-seen, update and MGA status timestamps are maxima across individual records. They cannot establish that a session is complete or current. A missing document directory gives null counts. A broken export sets `index_error` for that session so you can still check the others.
+
+### Committees and hearings
+
+In the tested export, `get_bill` with `{"session":2026,"bill_number":"HB3"}` lists House Appropriations with a hearing time of `2026-02-03T13:00:00`. Each `committees` entry pairs the chamber and primary or secondary role with its name and `hearing_datetime`. A null field means that value was unavailable. Times preserve the export’s local clock. A listed time alone cannot confirm a hearing took place.
 
 ### How to read the results
 

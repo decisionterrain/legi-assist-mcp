@@ -273,3 +273,28 @@ async def test_large_details_do_not_expand_search_results(client, root):
         assert not result.is_error
         assert len(result.content[0].text) < 1000
         assert json.loads(result.content[0].text) == result.structured_content
+
+
+@pytest.mark.parametrize(
+    ("number", "origin", "other"), [("HB0003", "House", "Senate"), ("SB0003", "Senate", "House")]
+)
+async def test_committees_and_hearings(client, root, number, origin, other):
+    row = {
+        "BillNumber": number,
+        "Title": "Committee test",
+        "CommitteePrimaryOrigin": "Finance",
+        "CommitteeSecondaryOrigin": "Budget",
+        "HearingDateTimePrimaryHouseOfOrigin": "2026-01-08T11:30:00",
+        "HearingDateTimeSecondaryHouseOfOrigin": "invalid",
+        "CommitteePrimaryOpposite": "Rules",
+        "HearingDateTimeSecondaryOppositeHouse": "2026-02-03T13:00:00",
+    }
+    (root / "2026rs/frontend_data.json").write_text(json.dumps([row]))
+    details = await call(client, "get_bill", session=2026, bill_number=number)
+    assert details["committees"] == [
+        {"chamber": origin, "role": "primary", "name": "Finance", "hearing_datetime": "2026-01-08T11:30:00"},
+        {"chamber": origin, "role": "secondary", "name": "Budget", "hearing_datetime": None},
+        {"chamber": other, "role": "primary", "name": "Rules", "hearing_datetime": None},
+        {"chamber": other, "role": "secondary", "name": None, "hearing_datetime": "2026-02-03T13:00:00"},
+    ]
+    assert "committees" not in (await call(client, "search_bills", session=2026))["items"][0]
