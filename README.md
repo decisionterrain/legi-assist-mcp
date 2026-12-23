@@ -6,6 +6,8 @@ Search Maryland bills, read fiscal notes, and check agency relevance from any [M
 
 **[Decision Terrain, Inc.](https://decisionterrain.com)** maintains this independent, community-supported MCP integration on a best-effort basis. It has no affiliation with or endorsement from the State of Maryland.
 
+Read Decision Terrain's blog post on [how AI agents can research Maryland legislation with Legi-Assist MCP](https://decisionterrain.com/blog/legi-assist-mcp-maryland-legislation-ai-agents).
+
 [Changelog](CHANGELOG.md) · [Quick start](#quick-start) · [Connect a client](#connect-a-client) · [Example research task](#example-research-task) · [Tool reference](#tool-reference) · [Docker](#docker) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
